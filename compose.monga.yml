@@ -239,7 +239,8 @@ services:
   # `network_mode: host` e obrigatorio: a midia RTC nao atravessa mapeamento
   # de porta. Em LXC isso e a rede do proprio CT, nao a do Proxmox.
   musicbox-agent:
-    image: musicbox-agent:local
+    # Imagem do Hub, gerada de MongaGit/stoat-musicbox; fixe MUSICBOX_TAG para rollback.
+    image: ${STOAT_REGISTRY:-lorthe}/stoat-musicbox:${MUSICBOX_TAG:-latest}
     restart: unless-stopped
     network_mode: host
     # O node e o PID 1 do container e nao recolhe filhos: healthcheck que
