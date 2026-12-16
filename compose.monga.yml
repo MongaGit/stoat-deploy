@@ -29,8 +29,8 @@ x-backend-env: &backend-env
   REVOLT__API__LIVEKIT__NODES__WORLDWIDE__SECRET: ${LIVEKIT_SECRET:?defina LIVEKIT_SECRET no .env}
   REVOLT__RABBIT__USERNAME: ${RABBITMQ_USER}
   REVOLT__RABBIT__PASSWORD: ${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD no .env}
-  REVOLT__FILES__S3__ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-  REVOLT__FILES__S3__SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?defina MINIO_ROOT_PASSWORD no .env}
+  REVOLT__FILES__S3__ACCESS_KEY_ID: ${STOAT_S3_ACCESS_KEY:?defina STOAT_S3_ACCESS_KEY no .env}
+  REVOLT__FILES__S3__SECRET_ACCESS_KEY: ${STOAT_S3_SECRET_KEY:?defina STOAT_S3_SECRET_KEY no .env}
   REVOLT__API__SECURITY__TENOR_KEY: ${TENOR_KEY:-}
   REVOLT__API__SECURITY__CAPTCHA__HCAPTCHA_KEY: ${HCAPTCHA_KEY:-}
   REVOLT__API__SECURITY__CAPTCHA__HCAPTCHA_SITEKEY: ${HCAPTCHA_SITEKEY:-}
@@ -61,6 +61,9 @@ x-backend-env: &backend-env
   # musica soa como se viesse do canal em vez de uma pessoa a mais.
   REVOLT__MUSICBOX__AGENT_SECRET: ${MUSICBOX_SECRET:-}
   REVOLT__MUSICBOX__BOT_USER_ID: ${MUSICBOX_BOT_ID:-}
+  # Login central (Keycloak do homelab, realm plza, client stoat). O resto da
+  # config fica no [api.oidc] do Revolt.toml abaixo; aqui so o segredo.
+  REVOLT__API__OIDC__CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
 
 x-backend: &backend
   restart: always
@@ -112,34 +115,9 @@ services:
       retries: 20
       start_period: 30s
 
-  minio:
-    image: docker.io/minio/minio
-    restart: always
-    command: server /data
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-      MINIO_DOMAIN: minio
-    volumes:
-      - ./data/minio:/data
-    networks:
-      default:
-        aliases:
-          - revolt-uploads.minio
-
-  createbuckets:
-    image: docker.io/minio/mc
-    depends_on:
-      - minio
-    entrypoint: >
-      /bin/sh -c "
-      while ! /usr/bin/mc ready minio; do
-        /usr/bin/mc alias set minio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
-        echo 'Waiting minio...' && sleep 1;
-      done;
-      /usr/bin/mc mb --ignore-existing minio/revolt-uploads;
-      exit 0;
-      "
+  # minio + createbuckets removidos em 2026-12-16: anexos no versitygw do CT 207
+  # (http://192.168.1.207:7070, conta stoat, bucket revolt-uploads). Dados antigos
+  # ficam em ./data/minio como rollback.
 
   livekit:
     image: ghcr.io/stoatchat/livekit-server:v1.9.13
@@ -195,7 +173,6 @@ services:
     image: ${STOAT_REGISTRY}/stoat-file-server:${STOAT_TAG}
     depends_on:
       database: { condition: service_healthy }
-      createbuckets: { condition: service_started }
 
   january:
     <<: *backend
@@ -210,7 +187,6 @@ services:
     image: ${STOAT_REGISTRY}/stoat-crond:${STOAT_TAG}
     depends_on:
       database: { condition: service_healthy }
-      minio: { condition: service_started }
       # crond publica no AMQP; sem esperar o rabbit ele panica em
       # amqp.rs:62 e fica em restart-loop ate o rabbit aceitar conexao.
       rabbit: { condition: service_healthy }
@@ -245,6 +221,7 @@ services:
       VITE_HOST: ${STOAT_DOMAIN}
       VITE_API_URL: https://${STOAT_DOMAIN}/api
       VITE_DEV_GIFBOX_URL: ${STOAT_GIFBOX_URL:-}
+      VITE_GIFBOX_API_KEY: ${GIFBOX_API_KEY:-}
 
 # =============================================================================
 # Configuracoes embutidas - nada de arquivos extras para copiar
@@ -287,6 +264,14 @@ services:
       AGENTE_SEGREDO: ${MUSICBOX_SECRET}
       PORTA: 7700
       ATUALIZAR_YTDLP: "true"
+      # Sessao do YouTube (ver musicbox-agent/src/ytdlp.ts): sem conta logada
+      # o YouTube recusa o audio deste IP desde 2026-11. A semente e segredo
+      # (so leitura); a sessao girada pelo YouTube fica em /dados.
+      YTDLP_COOKIES: /segredos/youtube-cookies.txt
+      YTDLP_COOKIES_VIVOS: /dados/youtube-cookies.txt
+    volumes:
+      - ./secrets/youtube-cookies.txt:/segredos/youtube-cookies.txt:ro
+      - ./data/musicbox:/dados
     depends_on:
       - api
 
@@ -378,13 +363,27 @@ configs:
       lon = 0.0
 
       [files.s3]
-      endpoint = "http://minio:9000"
-      path_style_buckets = false
-      region = "minio"
+      endpoint = "http://192.168.1.207:7070"
+      path_style_buckets = true
+      region = "us-east-1"
       default_bucket = "revolt-uploads"
 
       [features]
       webhooks_enabled = true
+
+      # Login central OIDC (Keycloak, https://auth.plza.me, realm plza).
+      # Grupos do realm: stoat -> papel user, stoat-admins -> papel admin
+      # (admin pode criar servidor, somado a restrict_server_creation).
+      # STOAT_OIDC_ONLY=true desliga senha, cadastro e redefinicao.
+      [api.oidc]
+      enabled = ${STOAT_OIDC_ENABLED:-false}
+      issuer = "https://auth.plza.me/realms/plza"
+      client_id = "stoat"
+      idp_hint = "google"
+      only = ${STOAT_OIDC_ONLY:-false}
+      allowed_roles = ["user", "admin"]
+      admin_role = "admin"
+      extra_redirects = ["https://stoat.monga.dev.br/login", "stoat://login"]
 
       [features.limits.global]
       # Allowlist de quem pode CRIAR servidor.
